@@ -322,25 +322,29 @@ chrome.windows.onBoundsChanged.addListener(async (win) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, sender) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
 
   if (msg.type === "ENTER_FROM_PAGE" && sender.tab && typeof sender.tab.id === "number") {
+    sendResponse({ ok: true });
     enterSpaceFullscreen(sender.tab, sender.frameId || 0, true);
     return;
   }
 
   if (msg.type === "EXIT_SPACE" && sender.tab && typeof sender.tab.id === "number") {
+    sendResponse({ ok: true });
     exitSpaceFullscreen(sender.tab.id);
     return;
   }
 
   if (msg.type === "EXIT_BY_PLACEHOLDER" && typeof msg.videoTabId === "number") {
+    sendResponse({ ok: true });
     exitSpaceFullscreen(msg.videoTabId);
     return;
   }
 
   if (msg.type === "FOCUS_VIDEO_SPACE" && typeof msg.videoTabId === "number") {
+    sendResponse({ ok: true });
     getDetachedMap().then((map) => {
       const entry = map[String(msg.videoTabId)];
       if (entry && typeof entry.detachedWindowId === "number") {

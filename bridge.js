@@ -289,6 +289,10 @@ ${ytRules}`;
   }
 
   function safeSendMessage(payload, fallbackOnEnterFail = false) {
+    const isContextError = (err) => {
+      const msg = String((err && err.message) || err || "");
+      return /Extension context invalidated|Receiving end does not exist/i.test(msg);
+    };
     const triggerFallback = () => {
       if (fallbackOnEnterFail) {
         cleanup();
@@ -302,12 +306,16 @@ ${ytRules}`;
       }
       const p = chrome.runtime.sendMessage(payload);
       if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          triggerFallback();
+        p.catch((err) => {
+          if (isContextError(err)) {
+            triggerFallback();
+          }
         });
       }
-    } catch {
-      triggerFallback();
+    } catch (err) {
+      if (!chrome || !chrome.runtime || !chrome.runtime.id || isContextError(err)) {
+        triggerFallback();
+      }
     }
   }
 
