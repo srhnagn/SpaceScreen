@@ -6,6 +6,8 @@
 
   const STYLE_ID = "spacescreen-style";
   const TARGET_ATTR = "data-spacescreen-target";
+  const INNER_ATTR = "data-spacescreen-inner";
+  const VIDEO_ATTR = "data-spacescreen-video";
   const ANCESTOR_ATTR = "data-spacescreen-ancestor";
   const PLAYER_SELECTORS = [
     ".video-js",
@@ -21,7 +23,14 @@
   let active = false;
   let modifiedVideo = null;
   let previousControls = null;
-  let resizeTimer = null;
+  let resizeTimers = [];
+
+  function clearResizeTimers() {
+    for (const id of resizeTimers) {
+      clearTimeout(id);
+    }
+    resizeTimers = [];
+  }
 
   function isYouTube() {
     return location.hostname === "youtube.com" || location.hostname.endsWith(".youtube.com");
@@ -92,8 +101,40 @@
     const ytRules = isYouTube()
       ? `
 #masthead-container,
-ytd-masthead {
+ytd-masthead,
+#secondary,
+#below,
+tp-yt-app-drawer {
   display: none !important;
+}
+#movie_player[${TARGET_ATTR}="1"] .html5-video-container,
+#movie_player[${TARGET_ATTR}="1"] video.html5-main-video {
+  position: fixed !important;
+  inset: 0 !important;
+  left: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+  object-fit: contain !important;
+  background: #000 !important;
+}
+#movie_player[${TARGET_ATTR}="1"] .ytp-chrome-bottom,
+#movie_player[${TARGET_ATTR}="1"] .ytp-chrome-top {
+  width: calc(100vw - 24px) !important;
+  left: 12px !important;
+}
+#movie_player[${TARGET_ATTR}="1"] .ytp-caption-window-container {
+  width: 100vw !important;
+  height: 100vh !important;
 }
 `
       : "";
@@ -108,48 +149,52 @@ html, body {
   filter: none !important;
   perspective: none !important;
   contain: none !important;
+  clip-path: none !important;
   overflow: visible !important;
   z-index: auto !important;
 }
-[${TARGET_ATTR}="1"] {
+[${TARGET_ATTR}="1"],
+[${INNER_ATTR}="1"],
+[${VIDEO_ATTR}="1"] {
   position: fixed !important;
   inset: 0 !important;
+  left: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
-  max-width: none !important;
-  max-height: none !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
   margin: 0 !important;
   padding: 0 !important;
+  transform: none !important;
+}
+[${TARGET_ATTR}="1"] {
   z-index: 2147483647 !important;
   background: #000 !important;
 }
-[${TARGET_ATTR}="1"] video {
-  width: 100% !important;
-  height: 100% !important;
-  max-width: none !important;
-  max-height: none !important;
+[${VIDEO_ATTR}="1"] {
   object-fit: contain !important;
+  background: #000 !important;
 }
 ${ytRules}`;
   }
 
   function cleanup() {
-    if (resizeTimer) {
-      clearTimeout(resizeTimer);
-      resizeTimer = null;
-    }
-
+    clearResizeTimers();
     document.removeEventListener("keydown", onKeyDown, true);
 
     const style = document.getElementById(STYLE_ID);
     if (style) style.remove();
 
-    document.querySelectorAll(`[${TARGET_ATTR}]`).forEach((el) => {
-      el.removeAttribute(TARGET_ATTR);
-    });
-    document.querySelectorAll(`[${ANCESTOR_ATTR}]`).forEach((el) => {
-      el.removeAttribute(ANCESTOR_ATTR);
-    });
+    for (const attr of [TARGET_ATTR, INNER_ATTR, VIDEO_ATTR, ANCESTOR_ATTR]) {
+      document.querySelectorAll(`[${attr}]`).forEach((el) => {
+        el.removeAttribute(attr);
+      });
+    }
 
     if (modifiedVideo && previousControls !== null) {
       modifiedVideo.controls = previousControls;
@@ -162,6 +207,11 @@ ${ytRules}`;
 
     if (wasActive) {
       window.dispatchEvent(new Event("resize"));
+      resizeTimers.push(
+        setTimeout(() => {
+          window.dispatchEvent(new Event("resize"));
+        }, 150)
+      );
     }
   }
 
@@ -169,6 +219,7 @@ ${ytRules}`;
     if (active) {
       cleanup();
     }
+    clearResizeTimers();
 
     const found = findVideoTarget();
     active = true;
@@ -189,6 +240,18 @@ ${ytRules}`;
     (document.head || document.documentElement).appendChild(style);
 
     element.setAttribute(TARGET_ATTR, "1");
+
+    if (video) {
+      video.setAttribute(VIDEO_ATTR, "1");
+      if (video !== element) {
+        let inner = video.parentElement;
+        while (inner && inner !== element && inner !== document.body && inner !== document.documentElement) {
+          inner.setAttribute(INNER_ATTR, "1");
+          inner = inner.parentElement;
+        }
+      }
+    }
+
     let parent = element.parentElement;
     while (parent && parent !== document.body && parent !== document.documentElement) {
       parent.setAttribute(ANCESTOR_ATTR, "1");
@@ -196,10 +259,18 @@ ${ytRules}`;
     }
 
     document.addEventListener("keydown", onKeyDown, true);
+
     window.dispatchEvent(new Event("resize"));
-    resizeTimer = setTimeout(() => {
-      window.dispatchEvent(new Event("resize"));
-    }, 350);
+    resizeTimers.push(
+      setTimeout(() => {
+        window.dispatchEvent(new Event("resize"));
+      }, 250)
+    );
+    resizeTimers.push(
+      setTimeout(() => {
+        window.dispatchEvent(new Event("resize"));
+      }, 850)
+    );
   }
 
   chrome.runtime.onMessage.addListener((msg) => {
