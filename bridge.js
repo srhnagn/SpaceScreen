@@ -8,6 +8,7 @@
   }
 
   const STYLE_ID = "spacescreen-style";
+  const BACKDROP_ID = "spacescreen-backdrop";
   const TARGET_ATTR = "data-spacescreen-target";
   const INNER_ATTR = "data-spacescreen-inner";
   const VIDEO_ATTR = "data-spacescreen-video";
@@ -30,17 +31,24 @@
   ];
 
   let active = false;
+  let entering = false;
   let lastInterceptTime = 0;
   let modifiedVideo = null;
   let previousControls = null;
   let resizeTimers = [];
   let fFallbackTimer = null;
+  let pendingFlipResolve = null;
 
   function clearResizeTimers() {
     for (const id of resizeTimers) {
       clearTimeout(id);
     }
     resizeTimers = [];
+    if (pendingFlipResolve) {
+      const resolve = pendingFlipResolve;
+      pendingFlipResolve = null;
+      resolve();
+    }
   }
 
   function isYouTube() {
@@ -226,6 +234,17 @@ html, body {
   overflow: hidden !important;
   background: #000 !important;
 }
+#${BACKDROP_ID} {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  background: #000 !important;
+  z-index: 2147483646 !important;
+  pointer-events: none !important;
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 [${ANCESTOR_ATTR}="1"] {
   transform: none !important;
   filter: none !important;
@@ -252,6 +271,9 @@ html, body {
   min-height: 100vh !important;
   margin: 0 !important;
   padding: 0 !important;
+}
+[${INNER_ATTR}="1"],
+[${VIDEO_ATTR}="1"] {
   transform: none !important;
 }
 [${TARGET_ATTR}="1"] {
@@ -266,29 +288,63 @@ ${iframeRules}
 ${ytRules}`;
   }
 
+  function safeSendMessage(payload, fallbackOnEnterFail = false) {
+    const triggerFallback = () => {
+      if (fallbackOnEnterFail) {
+        cleanup();
+        window.postMessage({ source: "spacescreen-bridge", type: "FALLBACK_NATIVE" }, "*");
+      }
+    };
+    try {
+      if (!chrome || !chrome.runtime || !chrome.runtime.id) {
+        triggerFallback();
+        return;
+      }
+      const p = chrome.runtime.sendMessage(payload);
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          triggerFallback();
+        });
+      }
+    } catch {
+      triggerFallback();
+    }
+  }
+
   function onEscapeKeyDown(e) {
     if (!active) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      cleanup();
-      window.postMessage({ source: "spacescreen-bridge", type: "SYNC_EXIT" }, "*");
-      try {
-        chrome.runtime.sendMessage({ type: "EXIT_SPACE" });
-      } catch {
-        // Ignore if extension context invalidated.
-      }
+      // Keep the cinema viewport intact while macOS slides out of the Space;
+      // background.js triggers CLEANUP_VIEWPORT right after the exit animation completes.
+      safeSendMessage({ type: "EXIT_SPACE" }, false);
     }
+  }
+
+  function clearInlineFlipStyles(el) {
+    if (!el || !el.style) return;
+    el.style.transition = "";
+    el.style.transform = "";
+    el.style.willChange = "";
+    el.style.transformOrigin = "";
   }
 
   function cleanup() {
     clearResizeTimers();
     document.removeEventListener("keydown", onEscapeKeyDown, true);
 
+    const backdrop = document.getElementById(BACKDROP_ID);
+    if (backdrop) backdrop.remove();
+
     const style = document.getElementById(STYLE_ID);
     if (style) style.remove();
 
-    for (const attr of [TARGET_ATTR, INNER_ATTR, VIDEO_ATTR, ANCESTOR_ATTR]) {
+    document.querySelectorAll(`[${TARGET_ATTR}]`).forEach((el) => {
+      clearInlineFlipStyles(el);
+      el.removeAttribute(TARGET_ATTR);
+    });
+    for (const attr of [INNER_ATTR, VIDEO_ATTR, ANCESTOR_ATTR]) {
       document.querySelectorAll(`[${attr}]`).forEach((el) => {
         el.removeAttribute(attr);
       });
@@ -302,6 +358,7 @@ ${ytRules}`;
 
     const wasActive = active;
     active = false;
+    entering = false;
 
     if (wasActive) {
       window.dispatchEvent(new Event("resize"));
@@ -313,7 +370,7 @@ ${ytRules}`;
     }
   }
 
-  function activate(opts) {
+  function activate(opts = {}) {
     if (active) {
       cleanup();
     }
@@ -322,20 +379,36 @@ ${ytRules}`;
     const found = findVideoTarget(opts);
     active = true;
     if (!found) {
-      return;
+      return Promise.resolve();
     }
 
     const { element, video, isIframe } = found;
+
+    // Capture exact on-screen video rectangle BEFORE mutating layout.
+    let startRect = null;
+    const rectSource = video || element;
+    if (opts.animate && rectSource && typeof rectSource.getBoundingClientRect === "function") {
+      const r = rectSource.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        startRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+      }
+    }
+
     if (element === video && video && !video.controls) {
       modifiedVideo = video;
       previousControls = video.controls;
       video.controls = true;
     }
 
+    const root = document.head || document.documentElement;
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = buildStyles(Boolean(isIframe));
-    (document.head || document.documentElement).appendChild(style);
+    root.appendChild(style);
+
+    const backdrop = document.createElement("div");
+    backdrop.id = BACKDROP_ID;
+    (document.body || document.documentElement).appendChild(backdrop);
 
     element.setAttribute(TARGET_ATTR, "1");
 
@@ -361,90 +434,68 @@ ${ytRules}`;
     document.addEventListener("keydown", onEscapeKeyDown, true);
     window.postMessage({ source: "spacescreen-bridge", type: "SYNC_ENTER" }, "*");
 
-    window.dispatchEvent(new Event("resize"));
-    resizeTimers.push(
-      setTimeout(() => {
-        window.dispatchEvent(new Event("resize"));
-      }, 300)
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const shouldFlip = Boolean(
+      opts.animate &&
+        startRect &&
+        vw > 0 &&
+        vh > 0 &&
+        (startRect.width < vw * 0.98 || startRect.height < vh * 0.98)
     );
-    resizeTimers.push(
-      setTimeout(() => {
-        window.dispatchEvent(new Event("resize"));
-      }, 900)
-    );
-  }
 
-  function measureVideoBounds() {
-    if (window !== window.top) return null;
-
-    let el = null;
-    const requested = document.querySelector(`[${REQUESTED_ATTR}="1"]`);
-    if (requested) {
-      if (requested instanceof HTMLVideoElement) {
-        el = requested;
-      } else if (requested === document.documentElement || requested === document.body) {
-        el = findBestVideo() || requested;
-      } else {
-        el = requested.querySelector("video") || requested;
-      }
-    } else {
-      el = findBestVideo();
+    if (!shouldFlip) {
+      backdrop.style.opacity = "1";
+      window.dispatchEvent(new Event("resize"));
+      resizeTimers.push(
+        setTimeout(() => {
+          window.dispatchEvent(new Event("resize"));
+        }, 300)
+      );
+      return Promise.resolve();
     }
 
-    if (!el || typeof el.getBoundingClientRect !== "function") return null;
+    // Safari-style aspect-preserving GPU FLIP zoom from video rect to full viewport.
+    const scale = Math.min(startRect.width / vw, startRect.height / vh, 1);
+    const dx = startRect.left + startRect.width / 2 - vw / 2;
+    const dy = startRect.top + startRect.height / 2 - vh / 2;
 
-    const rect = el.getBoundingClientRect();
-    if (!(rect.width > 0 && rect.height > 0)) return null;
+    element.style.willChange = "transform";
+    element.style.transformOrigin = "center center";
+    element.style.transition = "none";
+    element.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
 
-    const chromeTop = Math.max(0, window.outerHeight - window.innerHeight);
-    const chromeLeft = Math.max(0, Math.round(window.outerWidth - window.innerWidth));
+    // Force style flush so the browser commits the starting transform before transitioning.
+    void element.offsetWidth;
 
-    const availLeft = Number.isFinite(window.screen.availLeft) ? window.screen.availLeft : 0;
-    const availTop = Number.isFinite(window.screen.availTop) ? window.screen.availTop : 0;
-    const availWidth =
-      Number.isFinite(window.screen.availWidth) && window.screen.availWidth > 0
-        ? window.screen.availWidth
-        : window.screen.width || 1440;
-    const availHeight =
-      Number.isFinite(window.screen.availHeight) && window.screen.availHeight > 0
-        ? window.screen.availHeight
-        : window.screen.height || 900;
+    return new Promise((resolve) => {
+      pendingFlipResolve = resolve;
 
-    const maxWidth = Math.max(480, Math.round(availWidth * 0.9));
-    const maxHeight = Math.max(270, Math.round(availHeight - 60));
+      requestAnimationFrame(() => {
+        if (!active) {
+          if (pendingFlipResolve === resolve) {
+            pendingFlipResolve = null;
+          }
+          resolve();
+          return;
+        }
+        backdrop.style.opacity = "1";
+        element.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+        element.style.transform = "translate3d(0, 0, 0) scale(1)";
 
-    const width = Math.min(Math.max(480, Math.round(rect.width)), maxWidth);
-    const height = Math.min(Math.max(270, Math.round(rect.height)), maxHeight);
-
-    const rawLeft = Math.round(window.screenX + chromeLeft + rect.left);
-    const rawTop = Math.round(window.screenY + chromeTop + rect.top);
-
-    const left = Math.min(Math.max(rawLeft, availLeft), availLeft + Math.max(0, availWidth - width));
-    const top = Math.min(Math.max(rawTop, availTop), availTop + Math.max(0, availHeight - height));
-
-    return { left, top, width, height };
-  }
-
-  function safeSendMessage(payload, fallbackOnEnterFail = false) {
-    const triggerFallback = () => {
-      if (fallbackOnEnterFail) {
-        window.postMessage({ source: "spacescreen-bridge", type: "FALLBACK_NATIVE" }, "*");
-      }
-    };
-    try {
-      if (!chrome || !chrome.runtime || !chrome.runtime.id) {
-        triggerFallback();
-        return;
-      }
-      const p = chrome.runtime.sendMessage(payload);
-      if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          triggerFallback();
-        });
-      }
-    } catch {
-      triggerFallback();
-    }
+        const doneTimer = setTimeout(() => {
+          if (pendingFlipResolve === resolve) {
+            pendingFlipResolve = null;
+          }
+          if (active) {
+            clearInlineFlipStyles(element);
+            window.dispatchEvent(new Event("resize"));
+          }
+          resolve();
+        }, 275);
+        resizeTimers.push(doneTimer);
+      });
+    });
   }
 
   function onWindowMessage(event) {
@@ -453,21 +504,25 @@ ${ytRules}`;
 
     if (event.data.type === "ENTER_REQUEST") {
       lastInterceptTime = Date.now();
-      const videoBounds = measureVideoBounds();
-      safeSendMessage(
-        {
-          type: "ENTER_FROM_PAGE",
-          isTopFrame: window === window.top,
-          videoBounds
-        },
-        true
-      );
+      if (entering) return;
+      entering = true;
+      activate({ animate: true }).then(() => {
+        entering = false;
+        if (!active) return;
+        safeSendMessage(
+          {
+            type: "ENTER_FROM_PAGE",
+            isTopFrame: window === window.top
+          },
+          true
+        );
+      });
       return;
     }
 
     if (event.data.type === "EXIT_REQUEST") {
       lastInterceptTime = Date.now();
-      cleanup();
+      // Keep the cinema viewport intact until macOS completes the Space exit slide.
       safeSendMessage({ type: "EXIT_SPACE" }, false);
     }
   }
@@ -488,45 +543,49 @@ ${ytRules}`;
         return;
       }
       if (active) {
-        cleanup();
-        window.postMessage({ source: "spacescreen-bridge", type: "SYNC_EXIT" }, "*");
         safeSendMessage({ type: "EXIT_SPACE" }, false);
         return;
       }
+      if (entering) return;
       if (findBestVideo()) {
-        const videoBounds = measureVideoBounds();
-        safeSendMessage(
-          {
-            type: "ENTER_FROM_PAGE",
-            isTopFrame: window === window.top,
-            videoBounds
-          },
-          true
-        );
+        entering = true;
+        activate({ animate: true }).then(() => {
+          entering = false;
+          if (!active) return;
+          safeSendMessage(
+            {
+              type: "ENTER_FROM_PAGE",
+              isTopFrame: window === window.top
+            },
+            true
+          );
+        });
       }
     }, 60);
   }
 
   function onRuntimeMessage(msg, _sender, sendResponse) {
     if (!msg) return;
-    if (msg.type === "MEASURE_VIDEO_BOUNDS") {
-      sendResponse({ videoBounds: measureVideoBounds() });
-      return true;
-    }
-    if (msg.type === "WAIT_FOR_PAINT") {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            setTimeout(() => {
-              sendResponse({ painted: true });
-            }, 70);
-          });
-        });
+    if (msg.type === "PREPARE_FLIP_ENTER") {
+      if (active) {
+        sendResponse({ ready: true });
+        return true;
+      }
+      entering = true;
+      activate({ animate: true }).then(() => {
+        entering = false;
+        sendResponse({ ready: true });
       });
       return true;
     }
     if (msg.type === "ACTIVATE_VIEWPORT") {
-      activate({ expandIframe: Boolean(msg.expandIframe) });
+      activate({ expandIframe: Boolean(msg.expandIframe), animate: false });
+      return;
+    }
+    if (msg.type === "REFRESH_LAYOUT") {
+      if (active) {
+        window.dispatchEvent(new Event("resize"));
+      }
       return;
     }
     if (msg.type === "CLEANUP_VIEWPORT") {
