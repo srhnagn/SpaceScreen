@@ -1,6 +1,5 @@
 const STORAGE_KEY = "detachedTabs";
 const inFlight = new Set();
-const exitAnimationResolvers = new Map();
 
 async function getDetachedMap() {
   const data = await chrome.storage.session.get(STORAGE_KEY);
@@ -50,21 +49,6 @@ async function prepareFlipEnter(tabId, timeoutMs = 380) {
   } catch {
     // Restricted pages or tabs without bridge.js detach directly.
   }
-}
-
-async function waitForExitAnimation(windowId, timeoutMs = 750) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      exitAnimationResolvers.delete(windowId);
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    exitAnimationResolvers.set(windowId, finish);
-  });
 }
 
 async function enterSpaceFullscreen(tab, sourceFrameId = 0, preAnimated = false) {
@@ -183,7 +167,7 @@ async function enterSpaceFullscreen(tab, sourceFrameId = 0, preAnimated = false)
   }
 }
 
-async function exitSpaceFullscreen(tabId, alreadyExitedNative = false) {
+async function exitSpaceFullscreen(tabId) {
   if (typeof tabId !== "number" || inFlight.has(tabId)) return;
   inFlight.add(tabId);
 
@@ -195,22 +179,6 @@ async function exitSpaceFullscreen(tabId, alreadyExitedNative = false) {
 
     delete map[key];
     await setDetachedMap(map);
-
-    // Keep the cinema video view intact while macOS plays its native exit slide animation.
-    if (!alreadyExitedNative && typeof entry.detachedWindowId === "number") {
-      try {
-        const detachedWin = await chrome.windows.get(entry.detachedWindowId);
-        if (detachedWin && detachedWin.state === "fullscreen") {
-          const animDone = waitForExitAnimation(entry.detachedWindowId, 750);
-          await chrome.windows.update(entry.detachedWindowId, { state: "normal" });
-          await animDone;
-        }
-      } catch {
-        // Detached window may already be closing.
-      }
-    }
-
-    await cleanupViewport(tabId);
 
     let targetWinId = null;
     let targetIndex = entry.originalIndex;
@@ -255,6 +223,8 @@ async function exitSpaceFullscreen(tabId, alreadyExitedNative = false) {
     }
 
     if (targetWinId !== null) {
+      // Re-dock straight from the fullscreen Space into the main window so no normal
+      // popup window or macOS traffic lights ever flash on exit.
       try {
         await chrome.tabs.move(tabId, {
           windowId: targetWinId,
@@ -296,7 +266,10 @@ async function exitSpaceFullscreen(tabId, alreadyExitedNative = false) {
           // Placeholder already removed.
         }
       }
+
+      await cleanupViewport(tabId);
     } else {
+      await cleanupViewport(tabId);
       try {
         await chrome.windows.update(entry.detachedWindowId, { state: "normal" });
       } catch {
@@ -315,13 +288,13 @@ chrome.action.onClicked.addListener(async (tab) => {
   const map = await getDetachedMap();
 
   if (map[String(tab.id)]) {
-    await exitSpaceFullscreen(tab.id, false);
+    await exitSpaceFullscreen(tab.id);
     return;
   }
 
   const placeholderMatch = findEntryByPlaceholder(map, tab.id);
   if (placeholderMatch) {
-    await exitSpaceFullscreen(placeholderMatch.videoTabId, false);
+    await exitSpaceFullscreen(placeholderMatch.videoTabId);
     return;
   }
 
@@ -330,13 +303,6 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 chrome.windows.onBoundsChanged.addListener(async (win) => {
   if (!win || typeof win.id !== "number") return;
-
-  if (exitAnimationResolvers.has(win.id) && win.state !== "fullscreen") {
-    const resolve = exitAnimationResolvers.get(win.id);
-    exitAnimationResolvers.delete(win.id);
-    resolve();
-    return;
-  }
 
   const map = await getDetachedMap();
   const match = findEntryByWindow(map, win.id);
@@ -352,7 +318,7 @@ chrome.windows.onBoundsChanged.addListener(async (win) => {
   }
 
   if (entry.enteredFullscreen || Date.now() - entry.createdAt > 2500) {
-    await exitSpaceFullscreen(videoTabId, true);
+    await exitSpaceFullscreen(videoTabId);
   }
 });
 
@@ -365,12 +331,12 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   }
 
   if (msg.type === "EXIT_SPACE" && sender.tab && typeof sender.tab.id === "number") {
-    exitSpaceFullscreen(sender.tab.id, false);
+    exitSpaceFullscreen(sender.tab.id);
     return;
   }
 
   if (msg.type === "EXIT_BY_PLACEHOLDER" && typeof msg.videoTabId === "number") {
-    exitSpaceFullscreen(msg.videoTabId, false);
+    exitSpaceFullscreen(msg.videoTabId);
     return;
   }
 
@@ -404,7 +370,7 @@ chrome.tabs.onRemoved.addListener(async (removedTabId) => {
 
   const placeholderMatch = findEntryByPlaceholder(map, removedTabId);
   if (placeholderMatch && !inFlight.has(placeholderMatch.videoTabId)) {
-    await exitSpaceFullscreen(placeholderMatch.videoTabId, false);
+    await exitSpaceFullscreen(placeholderMatch.videoTabId);
   }
 });
 
@@ -442,12 +408,6 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.windows.onRemoved.addListener(async (windowId) => {
-  if (exitAnimationResolvers.has(windowId)) {
-    const resolve = exitAnimationResolvers.get(windowId);
-    exitAnimationResolvers.delete(windowId);
-    resolve();
-  }
-
   const map = await getDetachedMap();
   const placeholdersToClose = [];
   let changed = false;
