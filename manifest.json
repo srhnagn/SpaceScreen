@@ -1,14 +1,29 @@
 {
   "manifest_version": 3,
   "name": "SpaceScreen",
-  "version": "1.1.0",
-  "description": "Safari-style separate macOS Space video fullscreen for Brave & Chromium. Zero network permissions, 100% local.",
+  "version": "2.0.0",
+  "description": "Safari-style separate macOS Space video fullscreen for Brave & Chromium. Works with F and native fullscreen buttons everywhere. Zero network requests.",
   "permissions": [
     "tabs",
     "tabGroups",
     "storage",
-    "activeTab",
     "scripting"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["intercept_main.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["bridge.js"],
+      "world": "ISOLATED",
+      "run_at": "document_start",
+      "all_frames": true
+    }
   ],
   "background": {
     "service_worker": "background.js"

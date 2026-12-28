@@ -1,28 +1,34 @@
 # SpaceScreen
 
-Safari-style separate macOS Space video fullscreen for Brave & Chromium.
+Safari-style separate macOS Space video fullscreen for Brave & Chromium — automatic on every video site.
 
-Instead of pushing your entire Brave window (and all open tabs) into a fullscreen Space, SpaceScreen keeps a clean placeholder tab right inside your original window and tab group (*"Click in this area to exit full screen"*), plays the video in a chromeless fullscreen macOS Space (`type: "popup"`), and snaps the video tab straight back into its exact slot when you exit.
+Press **`F`** or click the player's own fullscreen button on **YouTube, Twitch, Netflix, HBO Max, Jellyfin**, or any HTML5 video site. Instead of dragging your entire Brave window (and all open tabs) into fullscreen, SpaceScreen:
+
+1. Keeps a Safari-style placeholder tab right inside your original window and **Tab Group** (*"Click in this area to exit full screen"*).
+2. Opens only the video in a frameless (`type: "popup"`) window using the **native smooth macOS Space slide animation** (both entering and exiting).
+3. Returns the video tab right back into its exact original slot when you press **`Esc`**, press **`F`**, click the placeholder area, click the player's exit-fullscreen button, or press **`⌥ + ⇧ + F`**.
 
 ## Security & Privacy Guarantees
 
-- **Zero network permissions:** No `host_permissions`, no `<all_urls>`, no external requests, no analytics.
-- **Minimal MV3 APIs:** `tabs`, `tabGroups`, `storage` (session-only), `activeTab`, `scripting`.
-- **100% local & native:** Does not patch `Brave Browser.app`, preserves Apple code signing, Widevine DRM, and automatic browser updates.
+- **Zero network requests:** No external fetches, no telemetry, no analytics, no background servers.
+- **Why `<all_urls>` content scripts?** Required strictly locally so pressing `F` or clicking the player's native fullscreen button is intercepted on every site, including self-hosted servers like Jellyfin (`http://...`).
+- **100% local & native:** Never modifies `Brave Browser.app`, preserving Apple code signing, Widevine DRM, and browser auto-updates.
 
 ## Installation (Brave / Chromium)
 
 1. Open `brave://extensions`
 2. Enable **Developer mode** (top right)
-3. Click **Load unpacked** and select this repository folder (`~/Developer/SpaceScreen`)
+3. Click **Load unpacked** and select `~/Developer/SpaceScreen`
+4. Reload any already-open video tabs once (`Cmd + R`).
+
+*(Note: Developer mode stays enabled for unpacked local extensions and does not open any network exposure; disabling it requires publishing as an Unlisted extension on the Chrome Web Store.)*
 
 ## Usage
 
-- Press **`⌥ + ⇧ + F`** (`Alt + Shift + F`) or click the SpaceScreen toolbar icon on any video tab.
-- The video opens in a frameless, dedicated macOS fullscreen Space while your remaining tabs stay untouched in your original desktop Space.
-- In your main Brave window, a Safari-style placeholder tab stays in the exact same position and **Tab Group** showing **"Click in this area to exit full screen"** (with a button to jump back to the fullscreen Space).
-- Click the placeholder area, press **`Esc`**, press **`⌥ + ⇧ + F`**, or exit macOS fullscreen to return the video tab right into its original slot.
-- Customize the shortcut anytime at `brave://extensions/shortcuts`.
+- **Automatic:** Press **`F`** or click the native fullscreen button on any video player.
+- **Manual fallback:** Press **`⌥ + ⇧ + F`** (`Alt + Shift + F`) or click the SpaceScreen toolbar icon.
+- **Exit:** Click the placeholder tab (*"Click in this area to exit full screen"*), press **`Esc`**, press **`F`**, click the player's exit button, or exit macOS fullscreen.
+- Customize the manual shortcut anytime at `brave://extensions/shortcuts`.
 
 ## License
 
