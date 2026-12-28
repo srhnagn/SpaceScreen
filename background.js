@@ -175,7 +175,16 @@ async function enterSpaceFullscreen(tab, sourceFrameId = 0, videoBounds = null) 
       createOpts.height = height;
     }
 
-    const newWin = await chrome.windows.create(createOpts);
+    let newWin;
+    try {
+      newWin = await chrome.windows.create(createOpts);
+    } catch {
+      newWin = await chrome.windows.create({
+        tabId,
+        type: "popup",
+        focused: true
+      });
+    }
 
     try {
       await chrome.tabs.update(placeholderTabId, { active: true });
@@ -468,6 +477,39 @@ chrome.tabs.onRemoved.addListener(async (removedTabId) => {
   if (placeholderMatch && !inFlight.has(placeholderMatch.videoTabId)) {
     await exitSpaceFullscreen(placeholderMatch.videoTabId, false);
   }
+});
+
+async function reinjectOpenTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+    for (const t of tabs) {
+      if (typeof t.id !== "number") continue;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: t.id, allFrames: true },
+          world: "MAIN",
+          files: ["intercept_main.js"]
+        });
+        await chrome.scripting.executeScript({
+          target: { tabId: t.id, allFrames: true },
+          world: "ISOLATED",
+          files: ["bridge.js"]
+        });
+      } catch {
+        // Ignore restricted or discarded tabs.
+      }
+    }
+  } catch {
+    // Ignore query errors.
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectOpenTabs();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  reinjectOpenTabs();
 });
 
 chrome.windows.onRemoved.addListener(async (windowId) => {

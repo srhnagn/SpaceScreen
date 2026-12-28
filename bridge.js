@@ -1,6 +1,11 @@
 (() => {
-  if (window.__spaceScreenBridge) return;
-  window.__spaceScreenBridge = true;
+  if (typeof window.__spaceScreenBridgeTeardown === "function") {
+    try {
+      window.__spaceScreenBridgeTeardown();
+    } catch {
+      // Ignore teardown errors from an invalidated context.
+    }
+  }
 
   const STYLE_ID = "spacescreen-style";
   const TARGET_ATTR = "data-spacescreen-target";
@@ -392,7 +397,7 @@ ${ytRules}`;
     if (!(rect.width > 0 && rect.height > 0)) return null;
 
     const chromeTop = Math.max(0, window.outerHeight - window.innerHeight);
-    const chromeLeft = Math.max(0, Math.round((window.outerWidth - window.innerWidth) / 2));
+    const chromeLeft = Math.max(0, Math.round(window.outerWidth - window.innerWidth));
 
     const availLeft = Number.isFinite(window.screen.availLeft) ? window.screen.availLeft : 0;
     const availTop = Number.isFinite(window.screen.availTop) ? window.screen.availTop : 0;
@@ -420,83 +425,89 @@ ${ytRules}`;
     return { left, top, width, height };
   }
 
-  // Receive fullscreen interception events from MAIN world.
-  window.addEventListener("message", (event) => {
+  function safeSendMessage(payload, fallbackOnEnterFail = false) {
+    const triggerFallback = () => {
+      if (fallbackOnEnterFail) {
+        window.postMessage({ source: "spacescreen-bridge", type: "FALLBACK_NATIVE" }, "*");
+      }
+    };
+    try {
+      if (!chrome || !chrome.runtime || !chrome.runtime.id) {
+        triggerFallback();
+        return;
+      }
+      const p = chrome.runtime.sendMessage(payload);
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          triggerFallback();
+        });
+      }
+    } catch {
+      triggerFallback();
+    }
+  }
+
+  function onWindowMessage(event) {
     if (!event || event.source !== window || !event.data) return;
     if (event.data.source !== "spacescreen-main") return;
 
     if (event.data.type === "ENTER_REQUEST") {
       lastInterceptTime = Date.now();
       const videoBounds = measureVideoBounds();
-      try {
-        chrome.runtime.sendMessage({
+      safeSendMessage(
+        {
           type: "ENTER_FROM_PAGE",
           isTopFrame: window === window.top,
           videoBounds
-        });
-      } catch {
-        // Ignore if extension context invalidated.
-      }
+        },
+        true
+      );
       return;
     }
 
     if (event.data.type === "EXIT_REQUEST") {
       lastInterceptTime = Date.now();
       cleanup();
-      try {
-        chrome.runtime.sendMessage({ type: "EXIT_SPACE" });
-      } catch {
-        // Ignore if extension context invalidated.
-      }
+      safeSendMessage({ type: "EXIT_SPACE" }, false);
     }
-  });
+  }
 
-  // Bubble-phase fallback for sites whose players do not bind 'F' to requestFullscreen().
-  document.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.defaultPrevented) return;
-      if (e.key !== "f" && e.key !== "F") return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isEditable(e.target) || isEditable(document.activeElement)) return;
+  function onKeyDownFallback(e) {
+    if (e.defaultPrevented) return;
+    if (e.key !== "f" && e.key !== "F") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isEditable(e.target) || isEditable(document.activeElement)) return;
 
-      if (fFallbackTimer) {
-        clearTimeout(fFallbackTimer);
+    if (fFallbackTimer) {
+      clearTimeout(fFallbackTimer);
+    }
+
+    fFallbackTimer = setTimeout(() => {
+      fFallbackTimer = null;
+      if (Date.now() - lastInterceptTime < 150) {
+        return;
       }
+      if (active) {
+        cleanup();
+        window.postMessage({ source: "spacescreen-bridge", type: "SYNC_EXIT" }, "*");
+        safeSendMessage({ type: "EXIT_SPACE" }, false);
+        return;
+      }
+      if (findBestVideo()) {
+        const videoBounds = measureVideoBounds();
+        safeSendMessage(
+          {
+            type: "ENTER_FROM_PAGE",
+            isTopFrame: window === window.top,
+            videoBounds
+          },
+          true
+        );
+      }
+    }, 60);
+  }
 
-      fFallbackTimer = setTimeout(() => {
-        fFallbackTimer = null;
-        if (Date.now() - lastInterceptTime < 150) {
-          return;
-        }
-        if (active) {
-          cleanup();
-          window.postMessage({ source: "spacescreen-bridge", type: "SYNC_EXIT" }, "*");
-          try {
-            chrome.runtime.sendMessage({ type: "EXIT_SPACE" });
-          } catch {
-            // Ignore.
-          }
-          return;
-        }
-        if (findBestVideo()) {
-          const videoBounds = measureVideoBounds();
-          try {
-            chrome.runtime.sendMessage({
-              type: "ENTER_FROM_PAGE",
-              isTopFrame: window === window.top,
-              videoBounds
-            });
-          } catch {
-            // Ignore.
-          }
-        }
-      }, 60);
-    },
-    false
-  );
-
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  function onRuntimeMessage(msg, _sender, sendResponse) {
     if (!msg) return;
     if (msg.type === "MEASURE_VIDEO_BOUNDS") {
       sendResponse({ videoBounds: measureVideoBounds() });
@@ -522,5 +533,25 @@ ${ytRules}`;
       cleanup();
       window.postMessage({ source: "spacescreen-bridge", type: "SYNC_EXIT" }, "*");
     }
-  });
+  }
+
+  window.addEventListener("message", onWindowMessage);
+  document.addEventListener("keydown", onKeyDownFallback, false);
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
+  window.__spaceScreenBridgeTeardown = () => {
+    clearResizeTimers();
+    if (fFallbackTimer) {
+      clearTimeout(fFallbackTimer);
+      fFallbackTimer = null;
+    }
+    window.removeEventListener("message", onWindowMessage);
+    document.removeEventListener("keydown", onKeyDownFallback, false);
+    document.removeEventListener("keydown", onEscapeKeyDown, true);
+    try {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    } catch {
+      // Ignore if context is already invalidated.
+    }
+  };
 })();

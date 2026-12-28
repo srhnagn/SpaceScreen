@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SpaceScreen",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Safari-style separate macOS Space video fullscreen for Brave & Chromium. Works with F and native fullscreen buttons everywhere. Zero network requests.",
   "permissions": [
     "tabs",
