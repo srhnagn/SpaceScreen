@@ -81,7 +81,30 @@ async function waitForExitAnimation(windowId, timeoutMs = 750) {
   });
 }
 
-async function enterSpaceFullscreen(tab, sourceFrameId = 0) {
+function hasValidBounds(bounds) {
+  return (
+    bounds &&
+    Number.isFinite(bounds.left) &&
+    Number.isFinite(bounds.top) &&
+    Number.isFinite(bounds.width) &&
+    Number.isFinite(bounds.height) &&
+    bounds.width > 0 &&
+    bounds.height > 0
+  );
+}
+
+async function waitForTabPaint(tabId, timeoutMs = 250) {
+  try {
+    await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: "WAIT_FOR_PAINT" }, { frameId: 0 }),
+      sleep(timeoutMs)
+    ]);
+  } catch {
+    await sleep(120);
+  }
+}
+
+async function enterSpaceFullscreen(tab, sourceFrameId = 0, videoBounds = null) {
   if (!tab || typeof tab.id !== "number") return;
   const tabId = tab.id;
   if (inFlight.has(tabId)) return;
@@ -123,13 +146,20 @@ async function enterSpaceFullscreen(tab, sourceFrameId = 0) {
       }
     }
 
-    // Open the chromeless popup in normal state first so macOS runs its native Space animation.
+    // Match WebKit's WKFullScreenWindowController: open the chromeless popup at the
+    // video's exact on-screen rectangle (_initialFrame) in normal state first, let
+    // WindowServer commit the painted frame, then call toggleFullScreen via state update.
     const createOpts = {
       tabId,
       type: "popup",
       focused: true
     };
-    if (
+    if (hasValidBounds(videoBounds)) {
+      createOpts.left = Math.round(videoBounds.left);
+      createOpts.top = Math.round(videoBounds.top);
+      createOpts.width = Math.round(videoBounds.width);
+      createOpts.height = Math.round(videoBounds.height);
+    } else if (
       origWin &&
       origWin.state === "normal" &&
       Number.isFinite(origWin.left) &&
@@ -137,13 +167,24 @@ async function enterSpaceFullscreen(tab, sourceFrameId = 0) {
       Number.isFinite(origWin.width) &&
       Number.isFinite(origWin.height)
     ) {
-      createOpts.left = origWin.left;
-      createOpts.top = origWin.top;
-      createOpts.width = origWin.width;
-      createOpts.height = origWin.height;
+      const width = Math.max(640, Math.round(origWin.width * 0.78));
+      const height = Math.max(400, Math.round(origWin.height * 0.78));
+      createOpts.left = Math.round(origWin.left + (origWin.width - width) / 2);
+      createOpts.top = Math.round(origWin.top + (origWin.height - height) / 2);
+      createOpts.width = width;
+      createOpts.height = height;
     }
 
-    const newWin = await chrome.windows.create(createOpts);
+    let newWin;
+    try {
+      newWin = await chrome.windows.create(createOpts);
+    } catch {
+      newWin = await chrome.windows.create({
+        tabId,
+        type: "popup",
+        focused: true
+      });
+    }
 
     try {
       await chrome.tabs.update(placeholderTabId, { active: true });
@@ -167,8 +208,9 @@ async function enterSpaceFullscreen(tab, sourceFrameId = 0) {
 
     await activateViewport(tabId, sourceFrameId);
 
-    // Allow Cocoa to paint the normal popup frame before triggering the native slide-to-Space transition.
-    await sleep(80);
+    // Wait for Chromium's compositor & macOS WindowServer to visibly commit the new NSWindow
+    // before triggering AppKit's native slide-to-Space zoom transition.
+    await waitForTabPaint(tabId, 250);
     try {
       const updated = await chrome.windows.update(newWin.id, {
         state: "fullscreen",
@@ -340,7 +382,21 @@ chrome.action.onClicked.addListener(async (tab) => {
     return;
   }
 
-  await enterSpaceFullscreen(tab, 0);
+  let videoBounds = null;
+  try {
+    const resp = await chrome.tabs.sendMessage(
+      tab.id,
+      { type: "MEASURE_VIDEO_BOUNDS" },
+      { frameId: 0 }
+    );
+    if (resp && resp.videoBounds) {
+      videoBounds = resp.videoBounds;
+    }
+  } catch {
+    // Restricted pages or tabs without bridge.js fall back to centered popup bounds.
+  }
+
+  await enterSpaceFullscreen(tab, 0, videoBounds);
 });
 
 chrome.windows.onBoundsChanged.addListener(async (win) => {
@@ -375,7 +431,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
 
   if (msg.type === "ENTER_FROM_PAGE" && sender.tab && typeof sender.tab.id === "number") {
-    enterSpaceFullscreen(sender.tab, sender.frameId || 0);
+    enterSpaceFullscreen(sender.tab, sender.frameId || 0, msg.videoBounds || null);
     return;
   }
 
@@ -421,6 +477,39 @@ chrome.tabs.onRemoved.addListener(async (removedTabId) => {
   if (placeholderMatch && !inFlight.has(placeholderMatch.videoTabId)) {
     await exitSpaceFullscreen(placeholderMatch.videoTabId, false);
   }
+});
+
+async function reinjectOpenTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+    for (const t of tabs) {
+      if (typeof t.id !== "number") continue;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: t.id, allFrames: true },
+          world: "MAIN",
+          files: ["intercept_main.js"]
+        });
+        await chrome.scripting.executeScript({
+          target: { tabId: t.id, allFrames: true },
+          world: "ISOLATED",
+          files: ["bridge.js"]
+        });
+      } catch {
+        // Ignore restricted or discarded tabs.
+      }
+    }
+  } catch {
+    // Ignore query errors.
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectOpenTabs();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  reinjectOpenTabs();
 });
 
 chrome.windows.onRemoved.addListener(async (windowId) => {

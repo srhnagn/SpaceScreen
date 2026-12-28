@@ -211,6 +211,28 @@
       return;
     }
 
+    if (event.data.type === "FALLBACK_NATIVE") {
+      if (spoofedElement) {
+        const prev = spoofedElement;
+        try {
+          prev.removeAttribute("data-spacescreen-requested");
+        } catch {
+          // Ignore stale node.
+        }
+        spoofedElement = null;
+        if (typeof origRequestFullscreen === "function" && prev.isConnected) {
+          try {
+            origRequestFullscreen.call(prev);
+          } catch {
+            dispatchFsChange(prev);
+          }
+        } else {
+          dispatchFsChange(prev);
+        }
+      }
+      return;
+    }
+
     if (event.data.type === "SYNC_ENTER") {
       if (!spoofedElement) {
         const target =
