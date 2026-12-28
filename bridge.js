@@ -217,10 +217,6 @@ tp-yt-app-drawer {
       : "";
 
     return `
-@keyframes spacescreen-fade-in {
-  from { opacity: 0.01; }
-  to { opacity: 1; }
-}
 html, body {
   overflow: hidden !important;
   background: #000 !important;
@@ -256,7 +252,6 @@ html, body {
 [${TARGET_ATTR}="1"] {
   z-index: 2147483647 !important;
   background: #000 !important;
-  animation: spacescreen-fade-in 180ms ease !important;
 }
 [${VIDEO_ATTR}="1"] {
   object-fit: contain !important;
@@ -374,6 +369,57 @@ ${ytRules}`;
     );
   }
 
+  function measureVideoBounds() {
+    if (window !== window.top) return null;
+
+    let el = null;
+    const requested = document.querySelector(`[${REQUESTED_ATTR}="1"]`);
+    if (requested) {
+      if (requested instanceof HTMLVideoElement) {
+        el = requested;
+      } else if (requested === document.documentElement || requested === document.body) {
+        el = findBestVideo() || requested;
+      } else {
+        el = requested.querySelector("video") || requested;
+      }
+    } else {
+      el = findBestVideo();
+    }
+
+    if (!el || typeof el.getBoundingClientRect !== "function") return null;
+
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+
+    const chromeTop = Math.max(0, window.outerHeight - window.innerHeight);
+    const chromeLeft = Math.max(0, Math.round((window.outerWidth - window.innerWidth) / 2));
+
+    const availLeft = Number.isFinite(window.screen.availLeft) ? window.screen.availLeft : 0;
+    const availTop = Number.isFinite(window.screen.availTop) ? window.screen.availTop : 0;
+    const availWidth =
+      Number.isFinite(window.screen.availWidth) && window.screen.availWidth > 0
+        ? window.screen.availWidth
+        : window.screen.width || 1440;
+    const availHeight =
+      Number.isFinite(window.screen.availHeight) && window.screen.availHeight > 0
+        ? window.screen.availHeight
+        : window.screen.height || 900;
+
+    const maxWidth = Math.max(480, Math.round(availWidth * 0.9));
+    const maxHeight = Math.max(270, Math.round(availHeight - 60));
+
+    const width = Math.min(Math.max(480, Math.round(rect.width)), maxWidth);
+    const height = Math.min(Math.max(270, Math.round(rect.height)), maxHeight);
+
+    const rawLeft = Math.round(window.screenX + chromeLeft + rect.left);
+    const rawTop = Math.round(window.screenY + chromeTop + rect.top);
+
+    const left = Math.min(Math.max(rawLeft, availLeft), availLeft + Math.max(0, availWidth - width));
+    const top = Math.min(Math.max(rawTop, availTop), availTop + Math.max(0, availHeight - height));
+
+    return { left, top, width, height };
+  }
+
   // Receive fullscreen interception events from MAIN world.
   window.addEventListener("message", (event) => {
     if (!event || event.source !== window || !event.data) return;
@@ -381,10 +427,12 @@ ${ytRules}`;
 
     if (event.data.type === "ENTER_REQUEST") {
       lastInterceptTime = Date.now();
+      const videoBounds = measureVideoBounds();
       try {
         chrome.runtime.sendMessage({
           type: "ENTER_FROM_PAGE",
-          isTopFrame: window === window.top
+          isTopFrame: window === window.top,
+          videoBounds
         });
       } catch {
         // Ignore if extension context invalidated.
@@ -432,10 +480,12 @@ ${ytRules}`;
           return;
         }
         if (findBestVideo()) {
+          const videoBounds = measureVideoBounds();
           try {
             chrome.runtime.sendMessage({
               type: "ENTER_FROM_PAGE",
-              isTopFrame: window === window.top
+              isTopFrame: window === window.top,
+              videoBounds
             });
           } catch {
             // Ignore.
@@ -446,8 +496,24 @@ ${ytRules}`;
     false
   );
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg) return;
+    if (msg.type === "MEASURE_VIDEO_BOUNDS") {
+      sendResponse({ videoBounds: measureVideoBounds() });
+      return true;
+    }
+    if (msg.type === "WAIT_FOR_PAINT") {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(() => {
+              sendResponse({ painted: true });
+            }, 70);
+          });
+        });
+      });
+      return true;
+    }
     if (msg.type === "ACTIVATE_VIEWPORT") {
       activate({ expandIframe: Boolean(msg.expandIframe) });
       return;
